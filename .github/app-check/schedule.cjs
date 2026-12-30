@@ -2,9 +2,9 @@
 process.umask(0o077)
 const fs=require('node:fs'),{join}=require('node:path'),cp=require('node:child_process'),http=require('node:http'),https=require('node:https'),crypto=require('node:crypto'),{DatabaseSync}=require('node:sqlite')
 const work=process.cwd(),{_electron}=require(join(work,'node_modules/playwright-core'))
-const {HOME:home,RUNNER_TEMP:temp,QA_HEAD:head,QA_AGY:agy}=process.env
+const {RUNNER_TEMP:temp,QA_HEAD:head,QA_AGY:agy}=process.env,home=process.platform==='win32'?process.env.USERPROFILE:process.env.HOME
 const run=(f,args,opts={})=>cp.execFileSync(f,args,{encoding:'utf8',timeout:16000,stdio:['pipe','pipe','pipe'],...opts})
-const mac=process.platform==='darwin'
+const mac=process.platform==='darwin',win=process.platform==='win32'
 const sec=(...args)=>mac?run('/usr/bin/security',args):''
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 const assert=(v,m)=>{if(!v)throw Error(m)}
@@ -28,12 +28,12 @@ function serve(req,res){
  if(u.includes('fetchAvailableModels'))return send({models:{'gemini-2.5-pro':{displayName:'Gemini 2.5 Pro',model:'MODEL_PLACEHOLDER_M318',apiProvider:'API_PROVIDER_GOOGLE_GEMINI',modelProvider:'MODEL_PROVIDER_GOOGLE',recommended:true,maxTokens:1048576,maxOutputTokens:65536,quotaInfo:{remainingFraction:1,resetTime:'2030-01-01T00:00:00Z'},isDefault:true}},agentModelSorts:[{displayName:'Recommended',groups:[{modelIds:['gemini-2.5-pro']}]}],defaultAgentModelId:'gemini-2.5-pro'})
  if(u.includes('retrieveUserQuota'))return send({buckets:[{modelId:'gemini-2.5-pro',remainingFraction:1,resetTime:'2030-01-01T00:00:00Z'}]})
  if(!u.includes('enerateContent'))return send({})
- const body=JSON.stringify(q.contents||[]),tools=!!q.tools?.length,at=Date.now(),tick=body.includes('content=WAKEONCE'),cont=body.includes('Continue where')
+ const body=JSON.stringify(q.contents||[]),tools=!!q.tools?.length,at=Date.now(),heard=state.picked?JSON.stringify((q.contents||[]).filter(c=>c.role==='user').at(-1)||''):body,tick=heard.includes('content=WAKEONCE'),cont=heard.includes('Continue where')
  const tag=['PEERLIMIT','NEXTQUERY','RUNPROBE'].find(x=>body.includes(x))||'aux'
  const receipt=body.match(/(?:PASS|FAIL expected 10 got 11) RECEIPT_[a-f0-9]{16}/)?.[0]
  const {mode}=state
  if(tools){state.requests.push({a,tag,at,receipt,tick,cont});log(mode,at,a,tag,receipt||'',tick?'wake':'',cont?'continue':'')}
- const quota=()=>{state.quota??=at;log(mode,429,a);return send({error:{code:429,status:'RESOURCE_EXHAUSTED',message:['schedule','status'].includes(mode)?'Individual quota reached. Resets in 19 minutes.':'Individual quota reached. Resets in 19s.'}},429)}
+ const quota=()=>{state.quota??=at;log(mode,429,a);return send({error:{code:429,status:'RESOURCE_EXHAUSTED',message:['schedule','status'].includes(mode)&&!state.picked?'Individual quota reached. Resets in 19 minutes.':'Individual quota reached. Resets in 19s.'}},429)}
  let part={text:'OK'}
  if(tools&&tag==='PEERLIMIT'&&a==='A')return quota()
  if(tools&&tag==='NEXTQUERY')part={text:'FOLLOWUP'}
@@ -41,7 +41,8 @@ function serve(req,res){
  if(!state.started&&mode!=='tools'){
  state.started=at
  part={functionCall:['schedule','status'].includes(mode)?{name:'schedule',args:{DurationSeconds:65,Prompt:'WAKEONCE'}}:{name:'run_command',args:{toolSummary:'Run project',CommandLine:['pass','fail'].includes(mode)?'pnpm test':'pnpm dev',WaitMsBeforeAsync:500,IsDaemon:true}}}
- }else if(a==='A'&&['schedule','status','limit','reset','tools'].includes(mode)&&!cont)return quota()
+ }else if(tick&&!cont&&state.picked&&at-state.quota>19000)part={text:'SCHEDULE REPORTED'}
+ else if(a==='A'&&!(state.picked&&at-state.quota>19000)&&['schedule','status','limit','reset','tools'].includes(mode)&&!cont)return quota()
  else if(receipt)part={text:'REPORT '+receipt}
  else if(cont)part={text:'CONTINUED'}
  else part={text:'STARTED'}
@@ -64,10 +65,10 @@ function mcp(req,res){
 const base=join(temp,'recovery'),cert=join(base,'cert'),key=join(base,'key'),proxy='http://127.0.0.1:9651'
 const secret=crypto.randomBytes(18).toString('hex')
 async function test(name,index){
- const off=name==='schedule-off',mode=off?'schedule':name
- state={mode,requests:[],hit:0}
+ const picked=name==='schedule-pick',off=picked||name==='schedule-off',mode=off?'schedule':name
+ state={mode,picked,requests:[],hit:0}
  const {requests}=state,root=join(base,name),data=join(root,'data'),repo=join(root,'repo'),tmp=join(root,'tmp'),chain=join(root,'fixture.keychain-db')
- const env={HOME:home,USER:process.env.USER,LOGNAME:process.env.LOGNAME,PATH:process.env.PATH,SHELL:mac?'/bin/zsh':'/bin/bash',LANG:'en_US.UTF-8',USERPROFILE:home,TMP:tmp,TEMP:tmp,TMPDIR:tmp,CLAUDE_CONFIG_DIR:join(root,'.claude'),CODEX_HOME:join(root,'.codex'),ORCA_BACKGROUND_LAUNCH:'1',ORCA_E2E_HEADLESS:'1',...(mac?{}:{DISPLAY:process.env.DISPLAY,DBUS_SESSION_BUS_ADDRESS:process.env.DBUS_SESSION_BUS_ADDRESS,XDG_RUNTIME_DIR:process.env.XDG_RUNTIME_DIR,XDG_SESSION_TYPE:'x11'}),...(process.env.SECURITYSESSIONID?{SECURITYSESSIONID:process.env.SECURITYSESSIONID}:{}),...(process.env.__CF_USER_TEXT_ENCODING?{__CF_USER_TEXT_ENCODING:process.env.__CF_USER_TEXT_ENCODING}:{}),ORCA_E2E_HOME_DIR:home,ORCA_E2E_USER_DATA_DIR:data,ORCA_DISABLE_MACOS_LOGIN_SHELL:'1',AGY_CLI_FORCE_FILE_TOKEN_STORAGE:'1',AGY_CLI_DISABLE_AUTO_UPDATE:'true',DISABLE_AUTOUPDATER:'1',DO_NOT_TRACK:'1',HTTP_PROXY:proxy,HTTPS_PROXY:proxy,NO_PROXY:'127.0.0.1,localhost',SSL_CERT_FILE:cert,NODE_EXTRA_CA_CERTS:cert,XDG_CONFIG_HOME:join(root,'.config'),XDG_CACHE_HOME:join(root,'.cache'),XDG_DATA_HOME:join(root,'.local','share'),XDG_STATE_HOME:join(root,'.local','state'),COREPACK_ENABLE_NETWORK:'0'}
+ const env={HOME:home,...(win?{}:{USER:process.env.USER,LOGNAME:process.env.LOGNAME}),PATH:process.env.PATH,...(win?{}:{SHELL:mac?'/bin/zsh':'/bin/bash'}),LANG:'en_US.UTF-8',USERPROFILE:home,TMP:tmp,TEMP:tmp,TMPDIR:tmp,CLAUDE_CONFIG_DIR:join(root,'.claude'),CODEX_HOME:join(root,'.codex'),ORCA_BACKGROUND_LAUNCH:'1',ORCA_E2E_HEADLESS:'1',...(win?{...Object.fromEntries(['SystemRoot','windir','ComSpec','PATHEXT','SystemDrive','ProgramFiles','ProgramFiles(x86)','ProgramData','NUMBER_OF_PROCESSORS','PROCESSOR_ARCHITECTURE','OS','USERNAME','COMPUTERNAME','PSModulePath'].filter(k=>process.env[k]).map(k=>[k,process.env[k]])),APPDATA:join(root,'Roaming'),LOCALAPPDATA:join(root,'Local'),QA_CREDENTIAL_LOG:join(temp,'schedule-credential-calls.log')}:mac?{}:{DISPLAY:process.env.DISPLAY,DBUS_SESSION_BUS_ADDRESS:process.env.DBUS_SESSION_BUS_ADDRESS,XDG_RUNTIME_DIR:process.env.XDG_RUNTIME_DIR,XDG_SESSION_TYPE:'x11'}),...(process.env.SECURITYSESSIONID?{SECURITYSESSIONID:process.env.SECURITYSESSIONID}:{}),...(process.env.__CF_USER_TEXT_ENCODING?{__CF_USER_TEXT_ENCODING:process.env.__CF_USER_TEXT_ENCODING}:{}),ORCA_E2E_HOME_DIR:home,ORCA_E2E_USER_DATA_DIR:data,ORCA_DISABLE_MACOS_LOGIN_SHELL:'1',AGY_CLI_FORCE_FILE_TOKEN_STORAGE:'1',AGY_CLI_DISABLE_AUTO_UPDATE:'true',DISABLE_AUTOUPDATER:'1',DO_NOT_TRACK:'1',HTTP_PROXY:proxy,HTTPS_PROXY:proxy,NO_PROXY:'127.0.0.1,localhost',SSL_CERT_FILE:cert,NODE_EXTRA_CA_CERTS:cert,XDG_CONFIG_HOME:join(root,'.config'),XDG_CACHE_HOME:join(root,'.cache'),XDG_DATA_HOME:join(root,'.local','share'),XDG_STATE_HOME:join(root,'.local','state'),COREPACK_ENABLE_NETWORK:'0'}
  for(const d of [data,tmp,repo,env.XDG_CONFIG_HOME,env.XDG_DATA_HOME,env.XDG_CACHE_HOME])mkdir(d)
  const gem=join(home,'.gemini'),app=join(gem,'antigravity-cli'),file=join(app,'antigravity-oauth-token')
  if(index&&exists(gem))fs.renameSync(gem,join(root,'previous-gemini'))
@@ -96,7 +97,7 @@ async function test(name,index){
  const check=async()=>assert(await server()===read(join(repo,'starts')).trim(),'dev server lost')
  const same=['reset','tools','status'].includes(mode)
  try{
- desktop=await _electron.launch({args:[work,...(mac?['-ApplePersistenceIgnoreState','YES','--use-mock-keychain','--password-store=basic']:['--no-sandbox','--disable-gpu','--ozone-platform=x11','--password-store=gnome-libsecret']),'--user-data-dir='+data],env,timeout:50000})
+ desktop=await _electron.launch({args:[work,...(mac?['-ApplePersistenceIgnoreState','YES','--use-mock-keychain','--password-store=basic']:win?['--no-sandbox','--disable-gpu']:['--no-sandbox','--disable-gpu','--ozone-platform=x11','--password-store=gnome-libsecret']),'--user-data-dir='+data],env,timeout:50000})
  const page=await desktop.firstWindow({timeout:40000})
  await page.setViewportSize({width:1440,height:900})
  assert(await desktop.evaluate(({app},d)=>{const real=process.getBuiltinModule('fs').realpathSync;return real(app.getPath('userData'))===real(d)&&real(app.getPath('home'))===real(process.env.HOME)},data),'wrong app profile')
@@ -141,6 +142,17 @@ async function test(name,index){
  },chat)
  log(mode,JSON.stringify(summary))
  assert(summary.status==='idle'&&summary.continuation==='scheduled'&&summary.resetsAt>state.quota&&summary.notices===1&&!requests.some(r=>r.tick||r.cont),'wrong visible finish')
+ }else if(picked){
+ await wait(()=>state.quota&&done(),65000)
+ await pick(B)
+ log(name,'B picked by hand',Date.now()-state.quota,'ms after the limit, limit resets after 19000 ms, schedule due after 65000 ms')
+ await wait(()=>requests.some(r=>r.tick),150000).catch(()=>{})
+ await sleep(45000)
+ const fired=requests.filter(r=>r.tick&&!r.cont),conts=requests.filter(r=>r.cont)
+ const show=r=>r.a+'+'+Math.round((r.at-state.quota)/1000)+'s'
+ log(name,'choice',JSON.stringify((await page.evaluate(()=>window.api.settings.get())).automaticAccountSwitchingByProvider),'schedule woke',fired.map(show).join(' ')||'never','reported in the chat',replies('SCHEDULE REPORTED').length,'continuations',conts.map(show).join(' ')||'none','selected is B',await selected()===B)
+ assert(fired.length===1&&replies('SCHEDULE REPORTED').length===1,'the schedule did not report')
+ assert(conts.length<=1,'continued more than once')
  }else if(off){
  await wait(()=>state.quota&&done(),65000)
  await wait(()=>requests.some(r=>r.a==='A'&&r.tick),100000)
@@ -208,7 +220,7 @@ async function main(){
  })
  await new Promise(ok=>sink.listen(9651,'127.0.0.1',ok))
  await new Promise(ok=>http.createServer(mcp).listen(9653,'127.0.0.1',ok))
- const modes=['schedule-off','schedule']
+ const modes=(process.env.QA_CASES||'schedule-off,schedule').split(',')
  log('HEAD',head)
  let bad=0
  for(const [i,m] of modes.entries())await test(m,i).catch(e=>{bad++;log('FAIL',m,e.message.slice(0,200))})

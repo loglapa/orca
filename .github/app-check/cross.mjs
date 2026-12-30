@@ -17,7 +17,8 @@ const AGENTS = process.env.AGENTS ?? path.join(TEMP, 'agents', 'node_modules', '
 process.env.WT = WT
 const { APP_COMMIT } = process.env
 const RUN = path.join(OUT, suite)
-const PORT = suite === 'limits' ? 9500 : 9520
+// Each start gets its own debug port: Windows frees the old one late.
+let PORT = suite === 'limits' ? 9500 : 9520
 const [MOCK, SINK] = [PORT + 1, PORT + 2]
 fs.mkdirSync(RUN, { recursive: true })
 const HOME = mac ? os.homedir() : path.join(RUN, 'home')
@@ -236,6 +237,7 @@ let app
 let n = 0
 const up = async () => {
   n += 1
+  if (n > 1) PORT += 10
   const [c, a] = closed(electron, [
     WT,
     '--no-sandbox',
@@ -254,7 +256,9 @@ const up = async () => {
   for (let i = 0; i < 90; i++) {
     if (app.exitCode !== null) throw new Error(`app ended with ${app.exitCode}`)
     if (
-      await fetch(`http://127.0.0.1:${PORT}/json/version`).then(
+      await fetch(`http://127.0.0.1:${PORT}/json/version`, {
+        signal: AbortSignal.timeout(2000)
+      }).then(
         (r) => r.ok,
         () => false
       )
