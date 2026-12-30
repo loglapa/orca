@@ -1,12 +1,12 @@
 name: temporary desktop check
 on:
   push:
-    branches: [tmp/hosted-desktop-check]
+    branches: [tmp/hosted-desktop-check-2]
 permissions:
   contents: read
   actions: read
 env:
-  APP_COMMIT: bd320fb622bb1c6c6bb2c08ef09a0978da9ef436
+  APP_COMMIT: 0544c92e6aaaaf6e669548518065fc7568eebaca
   ORCA_BACKGROUND_LAUNCH: '1'
   BUILD_RUN: ''
 defaults:
@@ -84,3 +84,36 @@ jobs:
             retention-days: 1
           }
       - run: test '${{ steps.limits.outcome }}${{ steps.names.outcome }}' = successsuccess
+  linux:
+    name: ubuntu-24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - run: bash .github/scripts/install-ubuntu-apt-packages.sh xvfb dbus gnome-keyring libsecret-tools libglib2.0-bin
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          restore-xterm-build: 'true'
+          native-runtime: electron
+          persist-native-cache: 'false'
+      - run: pnpm run build:cli && pnpm run build:electron-vite
+      - run: npm install --no-fund --no-audit --prefix "$RUNNER_TEMP/agents" @anthropic-ai/claude-code@2.1.354 @openai/codex@0.177.3
+      - run: curl -fsSL https://antigravity.google/cli/install.sh | bash > "$RUNNER_TEMP/setup.log" 2>&1; ls "$HOME/.local/bin/agy" "$HOME/.agy/bin/agy" "$HOME/.antigravity/bin/agy" 2>/dev/null | head -1 | tee "$RUNNER_TEMP/agy-path"; test -s "$RUNNER_TEMP/agy-path"
+      - name: One limit, one restart
+        id: limits
+        continue-on-error: true
+        run: |
+          export OUT=$RUNNER_TEMP/out B=$RUNNER_TEMP/agents/node_modules/.bin; mkdir -p $OUT
+          sudo unshare --net bash -c "ip link set lo up; exec setpriv --reuid=$(id -u) --regid=$(id -g) --init-groups env -u CI -u GITHUB_ACTIONS HOME=$HOME PATH=$PATH OUT=$OUT WT=$PWD CLAUDE_BIN=$(realpath $B/claude) CODEX_BIN=$(realpath $B/codex) APP_COMMIT=$APP_COMMIT bash .github/app-check/linux/case.sh"
+      - name: Running schedule, provider switched off and on
+        id: schedule
+        continue-on-error: true
+        run: |
+          sudo unshare --net bash -c "ip link set lo up; exec setpriv --reuid=$(id -u) --regid=$(id -g) --init-groups env -u CI -u GITHUB_ACTIONS HOME=$HOME PATH=$PATH RUNNER_TEMP=$RUNNER_TEMP QA_HEAD=$APP_COMMIT QA_AGY=$(cat $RUNNER_TEMP/agy-path) bash .github/app-check/schedule.sh"
+      - if: always()
+        run: mkdir -p "$RUNNER_TEMP/keep/limits"; cd "$RUNNER_TEMP/out/limits" && cp -r shots *.txt *.log *.jsonl "$RUNNER_TEMP/keep/limits/" 2>/dev/null; cp "$RUNNER_TEMP/schedule/schedule.txt" "$RUNNER_TEMP/keep/" 2>/dev/null || true
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: result-ubuntu-24.04, path: '${{ runner.temp }}/keep', retention-days: 1 }
+      - run: test '${{ steps.limits.outcome }}${{ steps.schedule.outcome }}' = successsuccess
