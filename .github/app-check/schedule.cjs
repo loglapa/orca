@@ -102,7 +102,7 @@ async function test(name,index){
  await page.setViewportSize({width:1440,height:900})
  assert(await desktop.evaluate(({app},d)=>{const real=process.getBuiltinModule('fs').realpathSync;return real(app.getPath('userData'))===real(d)&&real(app.getPath('home'))===real(process.env.HOME)},data),'wrong app profile')
  await page.waitForFunction(()=>window.api?.runtime?.call!==undefined)
- const rpc=async(method,params,orch=false)=>{const r=await page.evaluate(a=>window.api.runtime.call(a),{method,params,...(orch?{orchestration:{contractVersion:1,requestId:crypto.randomUUID()}}:{})});if(r.ok===false)throw Error(method+' '+(r.error?.code||'failed'));return r.result??r.data??r}
+ const rpc=async(method,params,orch=false)=>{const r=await page.evaluate(a=>window.api.runtime.call(a),{method,params,...(orch?{orchestration:{contractVersion:1,requestId:crypto.randomUUID()}}:{})});if(r.ok===false)throw Error(method+' '+(r.error?.code||'failed')+' '+(r.error?.message||''));return r.result??r.data??r}
  const target={runtime:'host'}
  await sleep(2000)
  await page.evaluate(path=>window.api.repos.add({path,kind:'git'}),repo)

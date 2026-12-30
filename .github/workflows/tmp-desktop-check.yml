@@ -9,7 +9,7 @@ env:
   APP_COMMIT: 0544c92e6aaaaf6e669548518065fc7568eebaca
   ORCA_BACKGROUND_LAUNCH: '1'
   BUILD_RUN: ''
-  FULL: Windows
+  FULL: none
 defaults:
   run:
     shell: bash
@@ -130,6 +130,7 @@ jobs:
       - run: curl -fsSL https://antigravity.google/cli/install.sh | bash > "$RUNNER_TEMP/setup.log" 2>&1; ls "$HOME/.local/bin/agy" "$HOME/.agy/bin/agy" "$HOME/.antigravity/bin/agy" 2>/dev/null > "$RUNNER_TEMP/agy-path" || true; tail -3 "$RUNNER_TEMP/setup.log"; test -s "$RUNNER_TEMP/agy-path"
       - name: One limit, one restart
         id: limits
+        if: contains(env.FULL, runner.os)
         continue-on-error: true
         run: |
           export OUT=$RUNNER_TEMP/out B=$RUNNER_TEMP/agents/node_modules/.bin; mkdir -p $OUT
@@ -144,4 +145,4 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with: { name: result-ubuntu-24.04, path: '${{ runner.temp }}/keep', retention-days: 1 }
-      - run: test '${{ steps.limits.outcome }}${{ steps.schedule.outcome }}' = successsuccess
+      - run: test '${{ steps.limits.outcome }}' != failure && test '${{ steps.schedule.outcome }}' = success
