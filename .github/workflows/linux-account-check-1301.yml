@@ -107,19 +107,15 @@ jobs:
           }
 
           function makeAgyToken(tag, sub, gen = 1) {
-            const email = `${tag}@example.invalid`
             const idToken = `${b64u({ alg: 'RS256', typ: 'JWT' })}.${b64u({
               iss: 'https://accounts.google.com',
               sub,
-              email,
-              email_verified: true,
               aud: 'synthetic-client',
               exp: 4102444800
             })}.synthetic_sig`
             return JSON.stringify({
               auth_method: 'consumer',
               unified: false,
-              email,
               token: {
                 access_token: `at-acct-${tag}-g${gen}`,
                 refresh_token: `rt-acct-${tag}-g${gen}`,
@@ -336,15 +332,15 @@ jobs:
               }
 
               // Seed synthetic Claude accounts if requested
+              let claudeManagedAccounts = []
+              let activeClaudeManagedAccountId = null
+              if (this.opts.seedClaude) {
+                const cDefs = [
           END
       - name: Prepare fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'END'
-              let claudeManagedAccounts = []
-              let activeClaudeManagedAccountId = null
-              if (this.opts.seedClaude) {
-                const cDefs = [
                   { id: 'claude-acct-a', email: 'claude-a@example.invalid', uuid: 'c-user-a', org: 'c-org-a' },
                   { id: 'claude-acct-b', email: 'claude-b@example.invalid', uuid: 'c-user-b', org: 'c-org-b' }
                 ]
@@ -641,15 +637,15 @@ jobs:
               const mine = []
               for (const r of rows) {
                 if (r.stat.startsWith('Z') || this.isInfraPid(r.pid)) continue
+                let cur = r
+                for (let hop = 0; hop < 16 && cur; hop++) {
+                  if (roots.has(cur.pid)) {
+                    mine.push(r)
           END
       - name: Prepare fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'END'
-                let cur = r
-                for (let hop = 0; hop < 16 && cur; hop++) {
-                  if (roots.has(cur.pid)) {
-                    mine.push(r)
                     break
                   }
                   cur = byPid.get(cur.ppid)
@@ -945,15 +941,15 @@ jobs:
             async ptys() {
               return await this.page.evaluate(() => window.api.pty.listSessions())
             }
+
+            async ptyWrite(ptyId, text) {
+              await this.page.evaluate(({ id, t }) => window.api.pty.write(id, t, 'driving'), { id: ptyId, t: text })
+            }
           END
       - name: Prepare fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'END'
-            async ptyWrite(ptyId, text) {
-              await this.page.evaluate(({ id, t }) => window.api.pty.write(id, t, 'driving'), { id: ptyId, t: text })
-            }
-
             async getScreenText(ptyId) {
               return await this.page.evaluate(async (id) => {
                 try {
@@ -1081,9 +1077,18 @@ jobs:
 
             async snap(fileName) {
               const outPath = path.join(OUT_DIR, fileName)
+              await this.page
+                .evaluate(() => {
+                  const el = document.createElement('div')
+                  el.id = '__chk_nudge__'
+                  el.style.cssText = 'position:fixed;bottom:0;left:0;width:1px;height:1px;pointer-events:none;background:#0001;'
+                  document.body.append(el)
+                })
+                .catch(() => {})
               await sleep(300)
-              const { data } = await this.cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
+              const { data } = await this.cdp.send('Page.captureScreenshot', { format: 'png' })
               fs.writeFileSync(outPath, Buffer.from(data, 'base64'))
+              await this.page.evaluate(() => document.getElementById('__chk_nudge__')?.remove()).catch(() => {})
               log(`[${this.name}] screenshot -> ${fileName}`)
               return outPath
             }
@@ -1245,16 +1250,16 @@ jobs:
             })()
 
             const autoResult = await (async () => {
-              const env = new CaseEnv('k1-auto', { surface: 'terminal', nativeChat: false, automaticAccountSwitching: true })
-              try {
-                env.prepareFiles({ antigravityAccountSwitchRunningSessions: 'restart' })
-                env.writeScenario({
-                  accounts: {
           END
       - name: Prepare fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'END'
+              const env = new CaseEnv('k1-auto', { surface: 'terminal', nativeChat: false, automaticAccountSwitching: true })
+              try {
+                env.prepareFiles({ antigravityAccountSwitchRunningSessions: 'restart' })
+                env.writeScenario({
+                  accounts: {
                     A: { models: ALL_MODELS, currentModelId: MODEL_GEM.modelId, limitOnToken: 'TRIGGER_LIMIT', gemini5hRemaining: 0.85, geminiWeeklyRemaining: 0.8 },
                     B: { models: ALL_MODELS, currentModelId: MODEL_GEM.modelId, gemini5hRemaining: 0.9, geminiWeeklyRemaining: 0.9 },
                     C: { models: ALL_MODELS, currentModelId: MODEL_GEM.modelId, gemini5hRemaining: 0.9, geminiWeeklyRemaining: 0.9 }
@@ -1550,15 +1555,16 @@ jobs:
                 await env.ptyWrite(held.ptyId, 'bash --norc --noprofile\r')
                 await sleep(600)
                 await env.ptyWrite(held.ptyId, 'echo CODEX_SHELL_FRONT\r')
-                await env.waitScreen(held.ptyId, /CODEX_SHELL_FRONT/, 10_000)
-
-                const subshellPidsBefore = env.listMyProcs().filter((p) => p.args.includes('bash --norc --noprofile')).map((p) => p.pid)
-                const switchIdx = env.readCodexEvents().length
           END
       - name: Prepare fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'END'
+                await env.waitScreen(held.ptyId, /CODEX_SHELL_FRONT/, 10_000)
+
+                const subshellPidsBefore = env.listMyProcs().filter((p) => p.args.includes('bash --norc --noprofile')).map((p) => p.pid)
+                const switchIdx = env.readCodexEvents().length
+
                 // Switch Codex account by hand A -> B via UI
                 await env.switchProviderUI('Codex', 'codex-b@example.invalid')
                 const dlg = env.page.locator('[role="dialog"]:visible').filter({ hasText: /Codex account switched/i }).first()
@@ -1854,15 +1860,16 @@ jobs:
                   C: { models: ALL_MODELS, currentModelId: MODEL_GEM.modelId },
                   D: { models: ALL_MODELS, currentModelId: MODEL_GEM.modelId }
                 }
-              })
-              await env.launch('boot1')
-              await env.addRepo()
-              const ids = await env.seedAntigravityAccounts('a')
           END
       - name: Prepare fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'END'
+              })
+              await env.launch('boot1')
+              await env.addRepo()
+              const ids = await env.seedAntigravityAccounts('a')
+
               // K5 part 1: 10 rounds concurrent rename C + select B
               const renameRounds = []
               for (let n = 1; n <= 10; n++) {
@@ -2158,15 +2165,16 @@ jobs:
                   reject(new Error('B usage probe did not start'))
                 }, 22_000).unref()
               })
-              await env.page.evaluate(() => {
-                void window.api.rateLimits.fetchInactiveAntigravityAccounts(true)
-              })
-              await started
           END
       - name: Prepare fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'END'
+              await env.page.evaluate(() => {
+                void window.api.rateLimits.fetchInactiveAntigravityAccounts(true)
+              })
+              await started
+
               const reqStart = Date.now()
               let done = false
               const reqPromise = isManual
@@ -3017,6 +3025,10 @@ jobs:
             process.stdout.write('codex-cli 0.177.3\n')
             process.exit(0)
           }
+          if (argv.includes('--help') || argv.includes('-h')) {
+            process.stdout.write('Usage: codex [OPTIONS] [PROMPT]\n  --dangerously-bypass-approvals-and-sandbox\n  resume <ID>\n')
+            process.exit(0)
+          }
           if (argv.includes('app-server') || argv[0] === 'features') {
             process.exit(0)
           }
@@ -3228,6 +3240,10 @@ jobs:
           const argv = process.argv.slice(2)
           if (argv.includes('--version') || argv.includes('-v')) {
             process.stdout.write('2.1.354 (Claude Code)\n')
+            process.exit(0)
+          }
+          if (argv.includes('--help') || argv.includes('-h')) {
+            process.stdout.write('Usage: claude [options] [prompt]\n  --dangerously-skip-permissions\n  --resume <id>\n')
             process.exit(0)
           }
 
