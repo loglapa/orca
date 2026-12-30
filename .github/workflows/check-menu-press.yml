@@ -1,0 +1,52 @@
+name: Menu press desktop check
+on:
+  push:
+    branches: [check-menu-press-91c4]
+permissions:
+  contents: read
+jobs:
+  check:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: Linux, os: ubuntu-24.04 }
+          - { label: Windows, os: windows-2022 }
+          - { label: Mac, os: macos-15 }
+          - { label: Linux previous, os: ubuntu-24.04, before: cc09d244062aa9de0125c3af8c7deda285178c1f }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_TELEMETRY_DISABLED: '1'
+      ORCA_BUILD_OUTPUT_CACHE: '0'
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - if: matrix.before
+        run: git fetch -q --depth 1 origin ${{ matrix.before }} && git checkout ${{ matrix.before }} -- src/renderer/src/components/status-bar/accounts/keep-press-on-item.ts
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: electron
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Build the desktop
+        shell: bash
+        run: pnpm run build:electron-vite --mode e2e > "$RUNNER_TEMP/build.log" 2>&1 || (tail -40 "$RUNNER_TEMP/build.log"; exit 1)
+      - name: Check the presses
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/check"
+          out=$(node -p 'require("fs").realpathSync.native(process.argv[1])' "$RUNNER_TEMP/check")
+          run="node config/scripts/check-menu-press/run.mjs"; only='^(hold|grow|right-click)'
+          if [ "$RUNNER_OS" = Linux ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; dbus-run-session -- xvfb-run -a -s '-screen 0 1500x1000x24' $run "$out" "$only"; else $run "$out" "$only"; fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: menu-press ${{ matrix.label }}
+          path: ${{ runner.temp }}/check/result.txt
+          retention-days: 1
