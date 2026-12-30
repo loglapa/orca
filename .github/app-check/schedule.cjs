@@ -97,7 +97,7 @@ async function test(name,index){
  const check=async()=>assert(await server()===read(join(repo,'starts')).trim(),'dev server lost')
  const same=['reset','tools','status'].includes(mode)
  try{
- desktop=await _electron.launch({args:[work,...(mac?['-ApplePersistenceIgnoreState','YES','--use-mock-keychain','--password-store=basic']:win?['--no-sandbox','--disable-gpu']:['--no-sandbox','--disable-gpu','--ozone-platform=x11','--password-store=gnome-libsecret']),'--user-data-dir='+data],env,timeout:50000})
+ desktop=await _electron.launch({args:[work,...(mac?['--no-sandbox','--disable-gpu','-ApplePersistenceIgnoreState','YES','--use-mock-keychain','--password-store=basic']:win?['--no-sandbox','--disable-gpu']:['--no-sandbox','--disable-gpu','--ozone-platform=x11','--password-store=gnome-libsecret']),'--user-data-dir='+data],env,timeout:50000})
  const page=await desktop.firstWindow({timeout:40000})
  await page.setViewportSize({width:1440,height:900})
  assert(await desktop.evaluate(({app},d)=>{const real=process.getBuiltinModule('fs').realpathSync;return real(app.getPath('userData'))===real(d)&&real(app.getPath('home'))===real(process.env.HOME)},data),'wrong app profile')
