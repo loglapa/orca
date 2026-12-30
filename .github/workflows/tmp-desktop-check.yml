@@ -1,0 +1,86 @@
+name: temporary desktop check
+on:
+  push:
+    branches: [tmp/hosted-desktop-check]
+permissions:
+  contents: read
+  actions: read
+env:
+  APP_COMMIT: bd320fb622bb1c6c6bb2c08ef09a0978da9ef436
+  ORCA_BACKGROUND_LAUNCH: '1'
+  BUILD_RUN: ''
+defaults:
+  run:
+    shell: bash
+jobs:
+  check:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    steps:
+      - run: git config --global checkout.workers 0 && git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          restore-xterm-build: 'true'
+          native-runtime: electron
+          persist-native-cache: 'false'
+      - run: git fetch -q --no-tags --depth=1 origin $APP_COMMIT && git diff --stat $APP_COMMIT HEAD -- . ':!.github/app-check' ':!.github/workflows/tmp-desktop-check.yml' | tee other.txt && test ! -s other.txt && rm other.txt
+      - if: env.BUILD_RUN == ''
+        run: pnpm run build:cli && pnpm run build:electron-vite
+      - if: env.BUILD_RUN == ''
+        uses: actions/upload-artifact@v7
+        with:
+          {
+            name: 'out-${{ matrix.os }}',
+            path: out/,
+            include-hidden-files: true,
+            retention-days: 1
+          }
+      - if: env.BUILD_RUN != ''
+        uses: actions/download-artifact@v8
+        with:
+          {
+            name: 'out-${{ matrix.os }}',
+            path: out/,
+            run-id: '${{ env.BUILD_RUN }}',
+            github-token: '${{ github.token }}'
+          }
+      - run: npm install --no-fund --no-audit --prefix "$RUNNER_TEMP/agents" @anthropic-ai/claude-code@2.1.354 @openai/codex@0.177.3
+      - if: runner.os == 'macOS'
+        run: swiftc .github/app-check/prompts.swift -o "$RUNNER_TEMP/prompts" && echo /opt/homebrew/opt/openssl@3/bin >> "$GITHUB_PATH"
+      - name: Close the network and block the credential store
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Content native/windows-security/index.js "`nfor (const n of ['readGenericCredential','writeGenericCredential','compareAndWriteGenericCredential']) module.exports[n] = () => { require('node:fs').appendFileSync(process.env.QA_CREDENTIAL_LOG, n + '\n'); throw new Error('blocked for this check') }"
+          Set-NetFirewallProfile -All -Enabled True
+          $programs = @((Get-Command node).Source, "$PWD\node_modules\electron\dist\electron.exe", "$env:RUNNER_TEMP\out\limits\bin\claude.exe", "$env:RUNNER_TEMP\out\names\bin\claude.exe")
+          $programs += Get-ChildItem "$env:RUNNER_TEMP\agents" -Recurse -Filter *.exe | ForEach-Object FullName
+          foreach ($p in $programs) { New-NetFirewallRule -DisplayName "app check" -Direction Outbound -Action Block -Program $p -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.254','2000::/3' | Out-Null }
+          "$($programs.Count) programs may only reach this machine"
+      - name: Limits, move, restart
+        id: limits
+        continue-on-error: true
+        run: node .github/app-check/cross.mjs limits
+      - name: Page, menu, narrow, Add to Orca
+        id: names
+        continue-on-error: true
+        run: node .github/app-check/cross.mjs names
+      - if: always()
+        run: |
+          cd "$RUNNER_TEMP/out" && for s in limits names; do mkdir -p keep/$s; cp -r $s/shots $s/*.txt $s/*.log $s/*.jsonl keep/$s/ 2>/dev/null || true; done
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          {
+            name: 'result-${{ matrix.os }}',
+            path: '${{ runner.temp }}/out/keep',
+            retention-days: 1
+          }
+      - run: test '${{ steps.limits.outcome }}${{ steps.names.outcome }}' = successsuccess
